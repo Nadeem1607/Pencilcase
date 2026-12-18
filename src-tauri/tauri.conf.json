@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pencilcase",
+  "version": "1.0.0",
+  "identifier": "com.pencilcase.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Pencilcase",
+        "width": 1360,
+        "height": 880,
+        "minWidth": 1040,
+        "minHeight": 700,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "backgroundColor": "#141218",
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Productivity",
+    "shortDescription": "A hand-drawn home for tasks, plans and pennies.",
+    "longDescription": "Pencilcase is a local-first macOS app for multiple to-do lists, an offline calendar with desktop reminders, and spreadsheet-style expense and income tracking. No accounts, no cloud, no funny business.",
+    "copyright": "Made locally with Rust and graphite.",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}
