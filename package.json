@@ -1,9 +1,9 @@
 {
   "name": "pencilcase",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "A hand-drawn home for tasks, plans & pennies — local-first macOS app.",
+  "description": "A hand-drawn home for tasks, plans & pennies — a local-first app for desktop and mobile.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -16,6 +16,7 @@
     "@fontsource-variable/outfit": "^5.3.1",
     "@fontsource/space-mono": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-http": "^2.10.0",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",

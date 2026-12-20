@@ -134,7 +134,7 @@ export default function Sidebar({
             </div>
             <p>
               {notificationsEnabled
-                ? "Close the window — I keep watch from the Dock."
+                ? "Keep me running — I'll keep watch."
                 : "Flip them back on in Settings."}
             </p>
           </div>
@@ -145,7 +145,7 @@ export default function Sidebar({
             <Settings size={17} strokeWidth={2.2} />
             Settings
           </button>
-          <span className={`save-state is-${saveState}`} title="Everything stays on this Mac">
+          <span className={`save-state is-${saveState}`} title="Everything stays on this device">
             {saveState === "saving" ? (
               <>
                 <LoaderCircle size={12} className="spin" /> Saving…

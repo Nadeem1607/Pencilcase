@@ -21,6 +21,17 @@ export function currencySymbol(code: string): string {
   return CURRENCIES.find((currency) => currency.code === code)?.symbol ?? code;
 }
 
+export function roundMoney(amount: number): number {
+  return Math.round((Number.isFinite(amount) ? amount : 0) * 100) / 100;
+}
+
+export function formatRate(rate: number): string {
+  const safe = Number.isFinite(rate) ? rate : 0;
+  return new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: 6,
+  }).format(safe);
+}
+
 const zeroDecimalCurrencies = new Set(["JPY"]);
 
 export interface MoneyOptions {

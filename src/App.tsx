@@ -7,6 +7,9 @@ import CollectionModal, {
   type CollectionDraft,
 } from "./components/CollectionModal";
 import ConfirmModal from "./components/ConfirmModal";
+import ConversionModal, {
+  type ConversionDraft,
+} from "./components/ConversionModal";
 import DeskView from "./components/DeskView";
 import EventModal, { type EventDraft } from "./components/EventModal";
 import LedgerView from "./components/LedgerView";
@@ -16,10 +19,12 @@ import Sidebar from "./components/Sidebar";
 import TaskModal, { type TaskDraft } from "./components/TaskModal";
 import * as api from "./lib/backend";
 import { formatDateLong, todayKey } from "./lib/dates";
+import { roundMoney } from "./lib/format";
 import { uid } from "./lib/id";
 import type {
   AppState,
   CalendarEvent,
+  Conversion,
   Entry,
   ModalState,
   Priority,
@@ -420,6 +425,7 @@ export default function App() {
                 notes: draft.notes,
                 color: draft.color,
                 reminderMinutes: draft.reminderMinutes,
+                recurrence: draft.recurrence,
               }
             : event,
         ),
@@ -435,6 +441,7 @@ export default function App() {
         notes: draft.notes,
         color: draft.color,
         reminderMinutes: draft.reminderMinutes,
+        recurrence: draft.recurrence,
         createdAt: new Date().toISOString(),
       };
       mutate((previous) => ({
@@ -445,7 +452,7 @@ export default function App() {
       setView("calendar");
       showToast(
         draft.reminderMinutes !== null
-          ? "Pencilled in! Desktop reminder is armed."
+          ? "Pencilled in! Reminder is armed."
           : "Pencilled in!",
         "success",
       );
@@ -492,7 +499,13 @@ export default function App() {
         ...previous,
         sheets: previous.sheets.map((sheet) =>
           sheet.id === draft.id
-            ? { ...sheet, name, emoji: draft.emoji, color: draft.color }
+            ? {
+                ...sheet,
+                name,
+                emoji: draft.emoji,
+                color: draft.color,
+                currency: draft.currency || sheet.currency || "USD",
+              }
             : sheet,
         ),
       }));
@@ -503,6 +516,7 @@ export default function App() {
         name,
         emoji: draft.emoji,
         color: draft.color,
+        currency: draft.currency || "USD",
         createdAt: new Date().toISOString(),
       };
       mutate((previous) => ({ ...previous, sheets: [...previous.sheets, newSheet] }));
@@ -526,11 +540,29 @@ export default function App() {
       confirmLabel: "Shred sheet",
       tone: "danger",
       onConfirm: () => {
-        mutate((previous) => ({
-          ...previous,
-          sheets: previous.sheets.filter((item) => item.id !== sheet.id),
-          entries: previous.entries.filter((entry) => entry.sheetId !== sheet.id),
-        }));
+        mutate((previous) => {
+          const removedConversions = new Set(
+            previous.conversions
+              .filter(
+                (conversion) =>
+                  conversion.fromSheetId === sheet.id ||
+                  conversion.toSheetId === sheet.id,
+              )
+              .map((conversion) => conversion.id),
+          );
+          return {
+            ...previous,
+            sheets: previous.sheets.filter((item) => item.id !== sheet.id),
+            entries: previous.entries.filter(
+              (entry) =>
+                entry.sheetId !== sheet.id &&
+                !(entry.conversionId && removedConversions.has(entry.conversionId)),
+            ),
+            conversions: previous.conversions.filter(
+              (conversion) => !removedConversions.has(conversion.id),
+            ),
+          };
+        });
         showToast("Sheet shredded. Fresh page!");
       },
     });
@@ -562,11 +594,127 @@ export default function App() {
   }
 
   function deleteEntry(entry: Entry) {
+    const conversionId = entry.conversionId;
     mutate((previous) => ({
       ...previous,
-      entries: previous.entries.filter((item) => item.id !== entry.id),
+      entries: previous.entries.filter(
+        (item) =>
+          item.id !== entry.id &&
+          (!conversionId || item.conversionId !== conversionId),
+      ),
+      conversions: conversionId
+        ? previous.conversions.filter((item) => item.id !== conversionId)
+        : previous.conversions,
     }));
-    showToast("Row removed.");
+    showToast(
+      conversionId
+        ? "Conversion and both transfer rows removed."
+        : "Row removed.",
+    );
+  }
+
+  const openNewConversion = useCallback(
+    (fromSheetId?: string) => setModal({ type: "conversion", fromSheetId }),
+    [],
+  );
+
+  function handleSaveConversion(draft: ConversionDraft): string | null {
+    const fromSheet = state?.sheets.find((sheet) => sheet.id === draft.fromSheetId);
+    const toSheet = state?.sheets.find((sheet) => sheet.id === draft.toSheetId);
+    if (!fromSheet || !toSheet || fromSheet.id === toSheet.id) {
+      return "Pick two different sheets for this conversion.";
+    }
+    if (!draft.date) return "Pick a date for this conversion.";
+    if (!Number.isFinite(draft.fromAmount) || draft.fromAmount <= 0) {
+      return "Enter an amount greater than zero.";
+    }
+    if (!Number.isFinite(draft.rate) || draft.rate <= 0) {
+      return "Fetch a rate for that day, or enter one manually.";
+    }
+
+    const conversionId = uid("conversion");
+    const fromAmount = roundMoney(draft.fromAmount);
+    const toAmount = roundMoney(fromAmount * draft.rate);
+    const note = draft.note.trim() || "Wire transfer";
+    const description = `${note} · ${fromSheet.currency} → ${toSheet.currency}`.slice(
+      0,
+      120,
+    );
+    const createdAt = new Date().toISOString();
+    const conversion: Conversion = {
+      id: conversionId,
+      date: draft.date,
+      fromSheetId: fromSheet.id,
+      toSheetId: toSheet.id,
+      fromCurrency: fromSheet.currency,
+      toCurrency: toSheet.currency,
+      fromAmount,
+      toAmount,
+      rate: draft.rate,
+      rateDate: draft.rateDate || draft.date,
+      note,
+      createdAt,
+    };
+    const transferEntries: Entry[] = [
+      {
+        id: uid("entry"),
+        sheetId: fromSheet.id,
+        date: draft.date,
+        description,
+        category: "Transfer",
+        kind: "expense",
+        amount: fromAmount,
+        conversionId,
+        createdAt,
+      },
+      {
+        id: uid("entry"),
+        sheetId: toSheet.id,
+        date: draft.date,
+        description,
+        category: "Transfer",
+        kind: "income",
+        amount: toAmount,
+        conversionId,
+        createdAt,
+      },
+    ];
+
+    mutate((previous) => ({
+      ...previous,
+      conversions: [...previous.conversions, conversion],
+      entries: [...previous.entries, ...transferEntries],
+    }));
+    setSheetId(fromSheet.id);
+    setView("ledger");
+    setModal(null);
+    showToast(
+      `Converted ${fromSheet.currency} → ${toSheet.currency} at the ${draft.date} rate.`,
+      "success",
+    );
+    return null;
+  }
+
+  function requestDeleteConversion(conversion: Conversion) {
+    setModal({
+      type: "confirm",
+      title: "Delete this conversion?",
+      message: `This removes the ${conversion.fromCurrency} → ${conversion.toCurrency} conversion on ${formatDateLong(conversion.date)} and its two transfer rows.`,
+      confirmLabel: "Delete conversion",
+      tone: "danger",
+      onConfirm: () => {
+        mutate((previous) => ({
+          ...previous,
+          conversions: previous.conversions.filter(
+            (item) => item.id !== conversion.id,
+          ),
+          entries: previous.entries.filter(
+            (entry) => entry.conversionId !== conversion.id,
+          ),
+        }));
+        showToast("Conversion and transfer rows deleted.");
+      },
+    });
   }
 
   /* ---------------------------------------------------------- settings */
@@ -578,21 +726,6 @@ export default function App() {
     }));
   }
 
-  async function handleResetDemo() {
-    try {
-      const fresh = await api.resetDemo();
-      setState(fresh);
-      setListId(fresh.lists[0]?.id ?? "");
-      setSheetId(fresh.sheets[0]?.id ?? "");
-      setCalendarFocus(null);
-      setView("desk");
-      setModal(null);
-      showToast("Fresh sample desk loaded.", "success");
-    } catch (error) {
-      showToast(`Couldn't reset: ${errorText(error)}`, "danger");
-    }
-  }
-
   function handleWipeData() {
     mutate((previous) => ({
       ...previous,
@@ -601,6 +734,7 @@ export default function App() {
       events: [],
       sheets: [],
       entries: [],
+      conversions: [],
     }));
     setListId("");
     setSheetId("");
@@ -675,10 +809,20 @@ export default function App() {
                     name: modal.sheet.name,
                     emoji: modal.sheet.emoji,
                     color: modal.sheet.color,
+                    currency: modal.sheet.currency,
                   }
                 : undefined
             }
             onSave={handleSaveSheet}
+            onClose={() => setModal(null)}
+          />
+        );
+      case "conversion":
+        return (
+          <ConversionModal
+            sheets={state.sheets}
+            initialFromSheetId={modal.fromSheetId ?? sheetId}
+            onSave={handleSaveConversion}
             onClose={() => setModal(null)}
           />
         );
@@ -709,7 +853,6 @@ export default function App() {
             settings={state.settings}
             dataPath={dataPath}
             onUpdateSettings={updateSettings}
-            onResetDemo={handleResetDemo}
             onWipeData={handleWipeData}
             onClose={() => setModal(null)}
           />
@@ -752,6 +895,7 @@ export default function App() {
         {view === "desk" ? (
           <DeskView
             state={state}
+            activeSheetId={sheetId}
             onNavigate={setView}
             onQuickAddToday={quickAddToday}
             onToggleTask={toggleTask}
@@ -794,8 +938,8 @@ export default function App() {
           <LedgerView
             sheets={state.sheets}
             entries={state.entries}
+            conversions={state.conversions}
             selectedSheetId={sheetId}
-            currency={state.settings.currency}
             onSelectSheet={setSheetId}
             onAddSheet={openNewSheet}
             onEditSheet={openEditSheet}
@@ -803,6 +947,8 @@ export default function App() {
             onAddEntry={addEntry}
             onUpdateEntry={updateEntry}
             onDeleteEntry={deleteEntry}
+            onOpenConversion={openNewConversion}
+            onDeleteConversion={requestDeleteConversion}
           />
         ) : null}
       </main>

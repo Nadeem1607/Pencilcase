@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Check, Sparkles } from "lucide-react";
 
 import { ACCENT_COLORS, LIST_EMOJIS, SHEET_EMOJIS, accent } from "../lib/accents";
+import { CURRENCIES } from "../lib/format";
 import Modal from "./Modal";
 
 export interface CollectionDraft {
@@ -9,11 +10,18 @@ export interface CollectionDraft {
   name: string;
   emoji: string;
   color: string;
+  currency?: string;
 }
 
 interface CollectionModalProps {
   kind: "list" | "sheet";
-  initial?: { id: string; name: string; emoji: string; color: string };
+  initial?: {
+    id: string;
+    name: string;
+    emoji: string;
+    color: string;
+    currency?: string;
+  };
   onSave: (draft: CollectionDraft) => string | null;
   onClose: () => void;
 }
@@ -28,6 +36,7 @@ export default function CollectionModal({
   const [name, setName] = useState(initial?.name ?? "");
   const [emoji, setEmoji] = useState(initial?.emoji ?? emojis[0]);
   const [color, setColor] = useState(accent(initial?.color));
+  const [currency, setCurrency] = useState(initial?.currency ?? "USD");
   const [error, setError] = useState<string | null>(null);
 
   const editing = Boolean(initial);
@@ -51,6 +60,7 @@ export default function CollectionModal({
       name: name.trim(),
       emoji,
       color,
+      currency,
     });
     if (problem) setError(problem);
   }
@@ -122,6 +132,27 @@ export default function CollectionModal({
             ))}
           </div>
         </div>
+
+        {kind === "sheet" ? (
+          <label className="field">
+            <span className="field-label">Sheet currency</span>
+            <select
+              className="input select"
+              value={currency}
+              onChange={(event) => setCurrency(event.target.value)}
+            >
+              {CURRENCIES.map((option) => (
+                <option key={option.code} value={option.code}>
+                  {option.code} — {option.label} ({option.symbol})
+                </option>
+              ))}
+            </select>
+            <p className="field-hint">
+              Every row and total on this sheet uses this currency. Each sheet can
+              use a different one.
+            </p>
+          </label>
+        ) : null}
 
         {error ? <p className="form-error">{error}</p> : null}
 

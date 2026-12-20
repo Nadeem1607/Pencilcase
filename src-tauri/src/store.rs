@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::model::{normalize, AppState};
-use crate::seed;
 
 /// Everything Pencilcase knows, in one local JSON file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,9 +42,9 @@ pub fn persist(app: &AppHandle, store: &Store) -> Result<(), String> {
     Ok(())
 }
 
-/// Loads the local store. A missing file gets the friendly demo desk; a
+/// Loads the local store. A missing file starts as an empty Pencilcase; a
 /// corrupted file is set aside (never silently deleted) and replaced.
-pub fn load_or_seed(app: &AppHandle) -> Store {
+pub fn load_or_default(app: &AppHandle) -> Store {
     if let Ok(path) = store_path(app) {
         if path.exists() {
             let parsed = fs::read_to_string(&path)
@@ -67,7 +66,7 @@ pub fn load_or_seed(app: &AppHandle) -> Store {
     }
 
     let store = Store {
-        state: normalize(seed::demo_state()),
+        state: normalize(AppState::default()),
         notified_keys: HashSet::new(),
     };
     if let Err(error) = persist(app, &store) {

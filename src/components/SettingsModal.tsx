@@ -6,12 +6,10 @@ import {
   Database,
   ExternalLink,
   LoaderCircle,
-  RotateCcw,
   Trash2,
 } from "lucide-react";
 
 import * as api from "../lib/backend";
-import { CURRENCIES } from "../lib/format";
 import type { Settings } from "../types";
 import Modal from "./Modal";
 
@@ -19,7 +17,6 @@ interface SettingsModalProps {
   settings: Settings;
   dataPath: string;
   onUpdateSettings: (patch: Partial<Settings>) => void;
-  onResetDemo: () => Promise<void>;
   onWipeData: () => void;
   onClose: () => void;
 }
@@ -34,13 +31,11 @@ export default function SettingsModal({
   settings,
   dataPath,
   onUpdateSettings,
-  onResetDemo,
   onWipeData,
   onClose,
 }: SettingsModalProps) {
   const [testStatus, setTestStatus] = useState<TestStatus>({ state: "idle" });
-  const [confirming, setConfirming] = useState<"reset" | "wipe" | null>(null);
-  const [resetBusy, setResetBusy] = useState(false);
+  const [confirmingWipe, setConfirmingWipe] = useState(false);
 
   async function sendTest() {
     setTestStatus({ state: "sending" });
@@ -66,12 +61,28 @@ export default function SettingsModal({
     }
   }
 
-  async function confirmReset() {
-    setResetBusy(true);
+  async function toggleReminders() {
+    const next = !settings.notificationsEnabled;
+    if (!next) {
+      onUpdateSettings({ notificationsEnabled: false });
+      return;
+    }
     try {
-      await onResetDemo();
-    } finally {
-      setResetBusy(false);
+      const granted = await api.requestNotificationPermission();
+      if (!granted) {
+        setTestStatus({
+          state: "error",
+          message:
+            "Notifications are blocked. Allow them in your system settings first.",
+        });
+        return;
+      }
+      onUpdateSettings({ notificationsEnabled: true });
+    } catch (error) {
+      setTestStatus({
+        state: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -94,25 +105,10 @@ export default function SettingsModal({
                 autoFocus
               />
             </label>
-            <label className="field">
-              <span className="field-label">Currency</span>
-              <select
-                className="input select"
-                value={settings.currency}
-                onChange={(event) =>
-                  onUpdateSettings({ currency: event.target.value })
-                }
-              >
-                {CURRENCIES.map((currency) => (
-                  <option key={currency.code} value={currency.code}>
-                    {currency.code} — {currency.label} ({currency.symbol})
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
           <p className="field-hint">
-            Used for greetings on the desk and every amount in the ledger.
+            Used for greetings on the desk. Each ledger sheet has its own currency
+            — pick it when you create or edit a sheet.
           </p>
         </section>
 
@@ -122,25 +118,22 @@ export default function SettingsModal({
           <div className="settings-toggle-row">
             <div>
               <h3 className="settings-heading">
-                <Bell size={19} strokeWidth={2.2} /> Desktop reminders
+                <Bell size={19} strokeWidth={2.2} /> Reminders
               </h3>
               <p className="field-hint">
-                Pencilcase checks every ten seconds and pops a macOS notification
-                when an event's reminder is due. Close the window and it naps in
-                the Dock or menu bar — quitting pauses reminders.
+                Pencilcase checks every ten seconds and pops a notification when
+                an event's reminder is due. On desktop, closing the window keeps
+                it running in the tray while available; quitting pauses reminders.
+                On Android, keep the app open (or recently active) for reminders.
               </p>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={settings.notificationsEnabled}
-              aria-label="Desktop reminders"
+              aria-label="Reminders"
               className={`switch${settings.notificationsEnabled ? " is-on" : ""}`}
-              onClick={() =>
-                onUpdateSettings({
-                  notificationsEnabled: !settings.notificationsEnabled,
-                })
-              }
+              onClick={() => void toggleReminders()}
             >
               <span />
             </button>
@@ -167,15 +160,15 @@ export default function SettingsModal({
               className="btn btn-ghost btn-small"
               onClick={() => void openSystemSettings()}
             >
-              <ExternalLink size={14} /> macOS notification settings
+              <ExternalLink size={14} /> System notification settings
             </button>
           </div>
 
           {testStatus.state === "sent" ? (
             <p className="settings-test is-ok">
-              <Check size={14} strokeWidth={3} /> Test sent — look in the top-right
-              corner. First time? macOS may ask permission, and the banner can take
-              a few seconds.
+              <Check size={14} strokeWidth={3} /> Test sent — look in your
+              notification area. The first notification may ask for permission and
+              can take a few seconds to appear.
             </p>
           ) : null}
           {testStatus.state === "error" ? (
@@ -197,67 +190,33 @@ export default function SettingsModal({
             <Database size={18} strokeWidth={2.2} /> Your local stash
           </h3>
           <p className="field-hint">
-            No accounts, no cloud, no telemetry. Lists, plans and sheets live in
-            one readable JSON file on this Mac:
+            No accounts, no cloud, no telemetry. Lists, plans, sheets and
+            conversions live in one readable JSON file on this device:
           </p>
           <code className="data-path">{dataPath || "Loading…"}</code>
 
           <div className="settings-data-actions">
             <button
               type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => setConfirming("reset")}
-            >
-              <RotateCcw size={14} /> Load sample desk
-            </button>
-            <button
-              type="button"
               className="btn btn-danger-ghost btn-small"
-              onClick={() => setConfirming("wipe")}
+              onClick={() => setConfirmingWipe(true)}
             >
               <Trash2 size={14} /> Erase all content
             </button>
           </div>
 
-          {confirming === "reset" ? (
-            <div className="settings-confirm">
-              <p>
-                This replaces your lists, plans and sheets with the demo desk.
-                Your name and currency stay put.
-              </p>
-              <div className="settings-confirm-actions">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-small"
-                  onClick={() => setConfirming(null)}
-                  disabled={resetBusy}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  onClick={() => void confirmReset()}
-                  disabled={resetBusy}
-                >
-                  {resetBusy ? <LoaderCircle size={14} className="spin" /> : null}
-                  Yes, load sample desk
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {confirming === "wipe" ? (
+          {confirmingWipe ? (
             <div className="settings-confirm is-danger">
               <p>
-                This erases every list, task, event and sheet on this Mac. No
-                backups, no undo.
+                This erases every list, task, event, sheet, entry and conversion
+                on this device. No backups, no undo. Your name and reminder
+                preference stay put.
               </p>
               <div className="settings-confirm-actions">
                 <button
                   type="button"
                   className="btn btn-ghost btn-small"
-                  onClick={() => setConfirming(null)}
+                  onClick={() => setConfirmingWipe(false)}
                 >
                   Cancel
                 </button>
@@ -265,7 +224,7 @@ export default function SettingsModal({
                   type="button"
                   className="btn btn-danger btn-small"
                   onClick={() => {
-                    setConfirming(null);
+                    setConfirmingWipe(false);
                     onWipeData();
                   }}
                 >
@@ -279,8 +238,8 @@ export default function SettingsModal({
         <div className="settings-divider" />
 
         <footer className="settings-about">
-          <span className="settings-about-brand">Pencilcase 1.0</span>
-          <span>Rust + React + graphite. Made for this Mac.</span>
+          <span className="settings-about-brand">Pencilcase 2.0</span>
+          <span>Rust + React + graphite. Local-first on desktop and mobile.</span>
         </footer>
       </div>
     </Modal>

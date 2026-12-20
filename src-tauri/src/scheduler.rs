@@ -1,19 +1,24 @@
 use std::collections::HashSet;
 use std::thread;
-use std::time::Duration;
+use std::time::Duration as StdDuration;
 
-use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::model::{AppState, CalendarEvent};
+use crate::model::{AppState, CalendarEvent, Recurrence};
 use crate::{lock_store, store, AppStore};
 
 /// If Pencilcase wakes up a little late (or a reminder was just created),
 /// reminders up to this old are still worth showing. Anything older is quietly
 /// retired so the user never gets a pile of stale notifications.
 pub const GRACE_MS: i64 = 10 * 60 * 1000;
-const POLL_INTERVAL: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: StdDuration = StdDuration::from_secs(10);
+
+/// Occurrences near "today" are expanded for recurring events. The window is
+/// wide enough to cover the longest reminder lead time (7 days) plus grace.
+const WINDOW_BEFORE_DAYS: u64 = 2;
+const WINDOW_AFTER_DAYS: u64 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reminder {
@@ -21,21 +26,22 @@ pub struct Reminder {
     pub body: String,
 }
 
-/// Stable identity for a specific reminder. Editing the date, time or lead
-/// time creates a new signature, which arms a fresh notification.
-pub fn reminder_key(event: &CalendarEvent, minutes: i64) -> String {
+/// Stable identity for a specific reminder occurrence. Editing the date, time
+/// or lead time, or moving a recurring event, creates a new signature.
+pub fn reminder_key(event: &CalendarEvent, occurrence_date: &str, minutes: i64) -> String {
     format!(
         "{}|{}|{}|{}",
-        event.id, event.date, event.start_time, minutes
+        event.id, occurrence_date, event.start_time, minutes
     )
 }
 
-/// UTC epoch milliseconds at which the reminder should fire, interpreted in
-/// the Mac's current local time zone.
+/// UTC epoch milliseconds at which a reminder should fire, interpreted in
+/// the system's current local time zone.
 pub fn notify_epoch_ms(date: &str, start_time: &str, minutes: i64) -> Option<i64> {
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     let time = NaiveTime::parse_from_str(start_time, "%H:%M").ok()?;
-    let naive = NaiveDateTime::new(day, time).checked_sub_signed(chrono::Duration::minutes(minutes))?;
+    let naive = NaiveDateTime::new(day, time)
+        .checked_sub_signed(Duration::minutes(minutes))?;
     let local = Local.from_local_datetime(&naive).earliest()?;
     Some(local.timestamp_millis())
 }
@@ -73,11 +79,105 @@ pub fn reminder_copy(event: &CalendarEvent, minutes: i64) -> Reminder {
     }
 }
 
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|date| date.pred_opt())
+        .map(|date| date.day())
+        .unwrap_or(28)
+}
+
+fn clamped_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
+    let day = day.min(days_in_month(year, month)).max(1);
+    NaiveDate::from_ymd_opt(year, month, day)
+}
+
+fn month_index(date: NaiveDate) -> i32 {
+    date.year() * 12 + date.month0() as i32
+}
+
+/// Every date on which an event occurs inside the inclusive range. Mirrors
+/// the frontend recurrence rules, including month-end clamping.
+pub fn occurrences_in_range(
+    event: &CalendarEvent,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Vec<NaiveDate> {
+    if end < start {
+        return Vec::new();
+    }
+    let Ok(base) = NaiveDate::parse_from_str(&event.date, "%Y-%m-%d") else {
+        return Vec::new();
+    };
+    if event.recurrence == Recurrence::None {
+        return (base >= start && base <= end).then_some(base).into_iter().collect();
+    }
+
+    let mut results = Vec::new();
+    match event.recurrence {
+        Recurrence::None => unreachable!(),
+        Recurrence::Daily | Recurrence::Weekly => {
+            let step = if event.recurrence == Recurrence::Daily {
+                1
+            } else {
+                7
+            };
+            let mut current = if base >= start {
+                base
+            } else {
+                let diff = (start - base).num_days();
+                let jumps = (diff + step - 1) / step;
+                base + Duration::days(jumps * step)
+            };
+            while current <= end {
+                results.push(current);
+                current += Duration::days(step);
+            }
+        }
+        Recurrence::Monthly => {
+            let base_month = month_index(base);
+            let start_month = month_index(start);
+            let end_month = month_index(end);
+            for index in base_month.max(start_month)..=end_month {
+                let year = index.div_euclid(12);
+                let month = (index.rem_euclid(12) + 1) as u32;
+                if let Some(date) = clamped_date(year, month, base.day()) {
+                    if date >= base && date >= start && date <= end {
+                        results.push(date);
+                    }
+                }
+            }
+        }
+        Recurrence::Yearly => {
+            for year in base.year().max(start.year())..=end.year() {
+                if let Some(date) = clamped_date(year, base.month(), base.day()) {
+                    if date >= base && date >= start && date <= end {
+                        results.push(date);
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
+fn local_date_from_ms(now_ms: i64) -> Option<NaiveDate> {
+    Local
+        .timestamp_millis_opt(now_ms)
+        .single()
+        .map(|date_time| date_time.date_naive())
+}
+
 /// Finds every reminder that has come due, marks it as handled and returns
 /// the ones that deserve a desktop notification right now.
 ///
 /// Reminders that are stale, or that come due while reminders are paused, are
-/// marked as handled without firing. Keys for deleted/edited events are pruned.
+/// marked as handled without firing. Keys for deleted/edited events and past
+/// occurrences are pruned.
 pub fn collect_due(
     state: &AppState,
     notified: &mut HashSet<String>,
@@ -88,25 +188,40 @@ pub fn collect_due(
     let mut dirty = false;
     let enabled = state.settings.notifications_enabled;
 
+    let window = local_date_from_ms(now_ms).and_then(|today| {
+        let start = today.checked_sub_days(Days::new(WINDOW_BEFORE_DAYS))?;
+        let end = today.checked_add_days(Days::new(WINDOW_AFTER_DAYS))?;
+        Some((start, end))
+    });
+
     for event in &state.events {
         let Some(minutes) = event.reminder_minutes else {
             continue;
         };
-        let key = reminder_key(event, minutes);
-        valid_keys.insert(key.clone());
-
-        let Some(notify_ms) = notify_epoch_ms(&event.date, &event.start_time, minutes) else {
+        let Some((window_start, window_end)) = window else {
             continue;
         };
-        if now_ms < notify_ms || notified.contains(&key) {
-            continue;
-        }
+        let occurrences = occurrences_in_range(event, window_start, window_end);
+        for occurrence_date in occurrences {
+            let date_key = occurrence_date.format("%Y-%m-%d").to_string();
+            let key = reminder_key(event, &date_key, minutes);
+            valid_keys.insert(key.clone());
 
-        notified.insert(key);
-        dirty = true;
+            let Some(notify_ms) =
+                notify_epoch_ms(&date_key, &event.start_time, minutes)
+            else {
+                continue;
+            };
+            if now_ms < notify_ms || notified.contains(&key) {
+                continue;
+            }
 
-        if enabled && now_ms - notify_ms <= GRACE_MS {
-            fired.push(reminder_copy(event, minutes));
+            notified.insert(key);
+            dirty = true;
+
+            if enabled && now_ms - notify_ms <= GRACE_MS {
+                fired.push(reminder_copy(event, minutes));
+            }
         }
     }
 
@@ -156,11 +271,11 @@ pub fn tick(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Reminders are checked every ten seconds while Pencilcase is running.
-/// Closing the window tucks the app into the Dock and menu bar, so the cadence
+/// Closing the window tucks the app into the system tray, so the cadence
 /// continues until the user explicitly quits.
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(3));
+        thread::sleep(StdDuration::from_secs(3));
         loop {
             if let Err(error) = tick(&app) {
                 eprintln!("[pencilcase] scheduler hiccup: {error}");
@@ -288,5 +403,54 @@ mod tests {
         let (_, dirty) = collect_due(&state_moved, &mut notified, moved_notify + 300);
         assert!(dirty);
         assert!(notified.is_empty());
+    }
+
+    #[test]
+    fn recurrence_clamps_month_end_and_expands_yearly() {
+        let monthly = CalendarEvent {
+            date: "2026-01-31".into(),
+            recurrence: Recurrence::Monthly,
+            ..Default::default()
+        };
+        let start = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 4, 30).unwrap();
+        let dates = occurrences_in_range(&monthly, start, end);
+        let keys: Vec<String> = dates
+            .iter()
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .collect();
+        assert_eq!(keys, vec!["2026-02-28", "2026-03-31", "2026-04-30"]);
+
+        let yearly = CalendarEvent {
+            date: "2024-02-29".into(),
+            recurrence: Recurrence::Yearly,
+            ..Default::default()
+        };
+        let start = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2028, 12, 31).unwrap();
+        let keys: Vec<String> = occurrences_in_range(&yearly, start, end)
+            .iter()
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .collect();
+        assert_eq!(keys, vec!["2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"]);
+    }
+
+    #[test]
+    fn daily_recurrence_fires_for_current_occurrence() {
+        let notify = notify_epoch_ms("2026-12-18", "10:00", 0).unwrap();
+        let mut ev = event("e6", "2026-12-17", "10:00", Some(0));
+        ev.recurrence = Recurrence::Daily;
+        let state = state_with(vec![ev], true);
+        let mut notified = HashSet::new();
+
+        // Yesterday's occurrence is stale and quietly retired; today's fires.
+        let (fired, _) = collect_due(&state, &mut notified, notify + 500);
+        assert_eq!(fired.len(), 1);
+        let today_key = reminder_key(
+            &event("e6", "2026-12-18", "10:00", Some(0)),
+            "2026-12-18",
+            0,
+        );
+        assert!(notified.contains(&today_key));
     }
 }

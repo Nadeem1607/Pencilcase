@@ -2,8 +2,13 @@ import { useState, type FormEvent } from "react";
 import { Bell, Check, Trash2 } from "lucide-react";
 
 import { ACCENT_COLORS, accent } from "../lib/accents";
-import { defaultEventSlot, todayKey } from "../lib/dates";
-import type { CalendarEvent } from "../types";
+import {
+  RECURRENCE_OPTIONS,
+  defaultEventSlot,
+  recurrenceLabel,
+  todayKey,
+} from "../lib/dates";
+import type { CalendarEvent, Recurrence } from "../types";
 import Modal from "./Modal";
 
 export interface EventDraft {
@@ -15,6 +20,7 @@ export interface EventDraft {
   notes: string;
   color: string;
   reminderMinutes: number | null;
+  recurrence: Recurrence;
 }
 
 interface EventModalProps {
@@ -54,6 +60,9 @@ export default function EventModal({
   const [reminder, setReminder] = useState(
     event ? (event.reminderMinutes === null ? "none" : String(event.reminderMinutes)) : "10",
   );
+  const [recurrence, setRecurrence] = useState<Recurrence>(
+    event?.recurrence ?? "none",
+  );
   const [error, setError] = useState<string | null>(null);
 
   const reminderValue = REMINDER_OPTIONS.some((option) => option.value === reminder)
@@ -89,6 +98,7 @@ export default function EventModal({
       notes: notes.trim(),
       color,
       reminderMinutes,
+      recurrence,
     });
     if (problem) setError(problem);
   }
@@ -149,7 +159,7 @@ export default function EventModal({
         <div className="form-row">
           <label className="field">
             <span className="field-label">
-              <Bell size={14} /> Desktop reminder
+              <Bell size={14} /> Reminder
             </span>
             <select
               className="input select"
@@ -163,23 +173,40 @@ export default function EventModal({
               ))}
             </select>
           </label>
-          <div className="field">
-            <span className="field-label">Highlighter</span>
-            <div className="color-row color-row-inline" role="group" aria-label="Event color">
-              {ACCENT_COLORS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`color-dot accent-${item.id}${color === item.id ? " is-active" : ""}`}
-                  onClick={() => setColor(item.id)}
-                  aria-label={item.label}
-                  aria-pressed={color === item.id}
-                  title={item.label}
-                >
-                  {color === item.id ? <Check size={15} strokeWidth={3} /> : null}
-                </button>
+          <label className="field">
+            <span className="field-label">Repeats</span>
+            <select
+              className="input select"
+              value={recurrence}
+              onChange={(inputEvent) =>
+                setRecurrence(inputEvent.target.value as Recurrence)
+              }
+            >
+              {RECURRENCE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
               ))}
-            </div>
+            </select>
+          </label>
+        </div>
+
+        <div className="field">
+          <span className="field-label">Highlighter</span>
+          <div className="color-row color-row-inline" role="group" aria-label="Event color">
+            {ACCENT_COLORS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`color-dot accent-${item.id}${color === item.id ? " is-active" : ""}`}
+                onClick={() => setColor(item.id)}
+                aria-label={item.label}
+                aria-pressed={color === item.id}
+                title={item.label}
+              >
+                {color === item.id ? <Check size={15} strokeWidth={3} /> : null}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -188,7 +215,10 @@ export default function EventModal({
           <span>
             {reminderMinutes === null
               ? "No notification for this one."
-              : "Pencilcase will pop a desktop notification. Keep me running in the Dock or menu bar."}
+              : "Pencilcase will pop a notification while it is running in the background."}
+            {event && recurrence !== "none"
+              ? ` This event repeats ${recurrenceLabel(recurrence).toLowerCase()} — edits apply to the whole series.`
+              : ""}
           </span>
         </div>
 

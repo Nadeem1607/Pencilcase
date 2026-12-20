@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Pencil,
   Plus,
@@ -12,16 +13,17 @@ import { accent, type AccentId } from "../lib/accents";
 import {
   currencySymbol,
   formatMoney,
+  formatRate,
 } from "../lib/format";
 import { todayKey } from "../lib/dates";
-import type { Entry, Sheet } from "../types";
+import type { Conversion, Entry, Sheet } from "../types";
 import { EmptySketch, Squiggle } from "./PencilDoodles";
 
 interface LedgerViewProps {
   sheets: Sheet[];
   entries: Entry[];
+  conversions: Conversion[];
   selectedSheetId: string;
-  currency: string;
   onSelectSheet: (sheetId: string) => void;
   onAddSheet: () => void;
   onEditSheet: (sheet: Sheet) => void;
@@ -29,6 +31,8 @@ interface LedgerViewProps {
   onAddEntry: (sheetId: string) => string;
   onUpdateEntry: (entryId: string, patch: Partial<Entry>) => void;
   onDeleteEntry: (entry: Entry) => void;
+  onOpenConversion: (fromSheetId?: string) => void;
+  onDeleteConversion: (conversion: Conversion) => void;
 }
 
 const CATEGORIES = [
@@ -111,8 +115,8 @@ function AmountCell({ value, onCommit, label }: AmountCellProps) {
 export default function LedgerView({
   sheets,
   entries,
+  conversions,
   selectedSheetId,
-  currency,
   onSelectSheet,
   onAddSheet,
   onEditSheet,
@@ -120,9 +124,26 @@ export default function LedgerView({
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
+  onOpenConversion,
+  onDeleteConversion,
 }: LedgerViewProps) {
   const selectedSheet =
     sheets.find((sheet) => sheet.id === selectedSheetId) ?? sheets[0] ?? null;
+  const currency = selectedSheet?.currency || "USD";
+
+  const sheetConversions = useMemo(() => {
+    if (!selectedSheet) return [];
+    return conversions
+      .filter(
+        (conversion) =>
+          conversion.fromSheetId === selectedSheet.id ||
+          conversion.toSheetId === selectedSheet.id,
+      )
+      .sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+      );
+  }, [conversions, selectedSheet]);
 
   const sheetEntries = useMemo(() => {
     if (!selectedSheet) return [];
@@ -221,8 +242,16 @@ export default function LedgerView({
               <button
                 type="button"
                 className="btn btn-ghost"
+                onClick={() => onOpenConversion(selectedSheet.id)}
+                title="Convert money between two sheets"
+              >
+                <ArrowLeftRight size={16} /> Convert
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
                 onClick={() => onEditSheet(selectedSheet)}
-                title="Rename or restyle this sheet"
+                title="Rename, restyle or change the currency for this sheet"
               >
                 <Pencil size={16} /> Edit sheet
               </button>
@@ -269,6 +298,7 @@ export default function LedgerView({
                   {sheet.emoji}
                 </span>
                 <span className="rail-name">{sheet.name}</span>
+                <span className="rail-currency">{sheet.currency}</span>
                 <span className="rail-count">{count}</span>
               </button>
             );
@@ -331,7 +361,8 @@ export default function LedgerView({
           </div>
 
           <div className="ledger-layout">
-            <section className="card sheet-card">
+            <div className="ledger-main-col">
+              <section className="card sheet-card">
               {sheetEntries.length === 0 ? (
                 <div className="empty-state sheet-empty">
                   <EmptySketch className="empty-sketch" />
@@ -484,6 +515,66 @@ export default function LedgerView({
                 </div>
               )}
             </section>
+
+            {sheetConversions.length > 0 ? (
+              <section className="card conversion-card">
+                <div className="card-head">
+                  <div>
+                    <div className="eyebrow">Currency conversions</div>
+                    <h2 className="card-title">Exchange rate log</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => onOpenConversion(selectedSheet.id)}
+                  >
+                    <Plus size={14} /> New conversion
+                  </button>
+                </div>
+                <div className="conversion-list">
+                  {sheetConversions.map((conversion) => (
+                    <div className="conversion-row" key={conversion.id}>
+                      <div className="conversion-row-main">
+                        <div className="conversion-route">
+                          <span>
+                            {formatMoney(
+                              conversion.fromAmount,
+                              conversion.fromCurrency,
+                            )}
+                          </span>
+                          <ArrowLeftRight size={14} aria-hidden="true" />
+                          <span>
+                            {formatMoney(
+                              conversion.toAmount,
+                              conversion.toCurrency,
+                            )}
+                          </span>
+                        </div>
+                        <div className="conversion-meta">
+                          <span>{conversion.note || "Transfer"}</span>
+                          <span>{conversion.date}</span>
+                          <span>
+                            1 {conversion.fromCurrency} ={" "}
+                            {formatRate(conversion.rate)} {conversion.toCurrency}
+                          </span>
+                          <span>Rate dated {conversion.rateDate}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn sheet-row-delete"
+                        onClick={() => onDeleteConversion(conversion)}
+                        title="Delete conversion and its two transfer rows"
+                        aria-label={`Delete conversion ${conversion.fromCurrency} to ${conversion.toCurrency} on ${conversion.date}`}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+            </div>
 
             <aside className="card insights-card">
               <div className="card-head">

@@ -6,6 +6,8 @@ export type Priority = "low" | "medium" | "high";
 
 export type EntryKind = "income" | "expense";
 
+export type Recurrence = "none" | "daily" | "weekly" | "monthly" | "yearly";
+
 export interface TodoList {
   id: string;
   name: string;
@@ -35,6 +37,7 @@ export interface CalendarEvent {
   notes: string;
   color: AccentColor | string;
   reminderMinutes: number | null;
+  recurrence: Recurrence;
   createdAt: string;
 }
 
@@ -43,6 +46,7 @@ export interface Sheet {
   name: string;
   emoji: string;
   color: AccentColor | string;
+  currency: string;
   createdAt: string;
 }
 
@@ -54,12 +58,27 @@ export interface Entry {
   category: string;
   kind: EntryKind;
   amount: number;
+  conversionId?: string | null;
+  createdAt: string;
+}
+
+export interface Conversion {
+  id: string;
+  date: string;
+  fromSheetId: string;
+  toSheetId: string;
+  fromCurrency: string;
+  toCurrency: string;
+  fromAmount: number;
+  toAmount: number;
+  rate: number;
+  rateDate: string;
+  note: string;
   createdAt: string;
 }
 
 export interface Settings {
   displayName: string;
-  currency: string;
   notificationsEnabled: boolean;
 }
 
@@ -70,6 +89,7 @@ export interface AppState {
   events: CalendarEvent[];
   sheets: Sheet[];
   entries: Entry[];
+  conversions: Conversion[];
   settings: Settings;
 }
 
@@ -86,6 +106,7 @@ export type ModalState =
   | { type: "task"; task?: Task; listId?: string }
   | { type: "event"; event?: CalendarEvent; date?: string }
   | { type: "sheet"; sheet?: Sheet }
+  | { type: "conversion"; fromSheetId?: string }
   | { type: "settings" }
   | {
       type: "confirm";

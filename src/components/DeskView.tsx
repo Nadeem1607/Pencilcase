@@ -13,11 +13,13 @@ import { accent } from "../lib/accents";
 import { formatMoney } from "../lib/format";
 import {
   MONTHS,
+  addDays,
   dayNumber,
   formatDateLong,
   formatDateMedium,
   formatTimeRange,
   fromKey,
+  occurrencesInRange,
   pad2,
   relativeDay,
   todayKey,
@@ -32,6 +34,7 @@ import {
 
 interface DeskViewProps {
   state: AppState;
+  activeSheetId: string;
   onNavigate: (view: View) => void;
   onQuickAddToday: (title: string) => void;
   onToggleTask: (taskId: string) => void;
@@ -79,6 +82,7 @@ function prettyName(raw: string): string {
 
 export default function DeskView({
   state,
+  activeSheetId,
   onNavigate,
   onQuickAddToday,
   onToggleTask,
@@ -91,7 +95,11 @@ export default function DeskView({
   const now = new Date();
   const today = todayKey(now);
   const nowTime = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
-  const currency = state.settings.currency;
+  const activeSheet =
+    state.sheets.find((sheet) => sheet.id === activeSheetId) ??
+    state.sheets[0] ??
+    null;
+  const currency = activeSheet?.currency || "USD";
 
   const listById = useMemo(
     () => new Map(state.lists.map((list) => [list.id, list])),
@@ -125,21 +133,32 @@ export default function DeskView({
     });
   const visibleFocusTasks = focusTasks.slice(0, 5);
 
-  const upcoming = state.events
-    .filter(
-      (event) =>
-        event.date > today ||
-        (event.date === today && event.startTime >= nowTime),
-    )
-    .sort((a, b) =>
-      `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
-    );
+  const upcoming: { event: CalendarEvent; date: string }[] = [];
+  const horizonEnd = addDays(today, 367);
+  for (const event of state.events) {
+    let added = 0;
+    for (const date of occurrencesInRange(event, today, horizonEnd)) {
+      if (date === today && event.startTime < nowTime) continue;
+      upcoming.push({ event, date });
+      added += 1;
+      if (added >= 3) break;
+    }
+  }
+  upcoming.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.event.startTime.localeCompare(b.event.startTime) ||
+      a.event.createdAt.localeCompare(b.event.createdAt),
+  );
   const nextEvent = upcoming[0];
 
   const monthPrefix = today.slice(0, 7);
-  const monthEntries = state.entries.filter((entry) =>
-    entry.date.startsWith(monthPrefix),
-  );
+  const monthEntries = activeSheet
+    ? state.entries.filter(
+        (entry) =>
+          entry.sheetId === activeSheet.id && entry.date.startsWith(monthPrefix),
+      )
+    : [];
   const income = monthEntries
     .filter((entry) => entry.kind === "income")
     .reduce((total, entry) => total + entry.amount, 0);
@@ -159,8 +178,8 @@ export default function DeskView({
     setQuickTitle("");
   }
 
-  function openEventInCalendar(event: CalendarEvent) {
-    onOpenCalendarDate(event.date);
+  function openEventInCalendar(date: string) {
+    onOpenCalendarDate(date);
   }
 
   return (
@@ -206,7 +225,7 @@ export default function DeskView({
           className="stat-card stat-next is-clickable"
           onClick={() =>
             nextEvent
-              ? openEventInCalendar(nextEvent)
+              ? openEventInCalendar(nextEvent.date)
               : onOpenCalendarDate(today)
           }
         >
@@ -215,14 +234,17 @@ export default function DeskView({
             <>
               <div className="stat-next-title">
                 <span
-                  className={`event-dot accent-${accent(nextEvent.color)}`}
+                  className={`event-dot accent-${accent(nextEvent.event.color)}`}
                   aria-hidden="true"
                 />
-                {nextEvent.title}
+                {nextEvent.event.title}
               </div>
               <div className="stat-sub">
                 {relativeDay(nextEvent.date, today)} ·{" "}
-                {formatTimeRange(nextEvent.startTime, nextEvent.endTime)}
+                {formatTimeRange(
+                  nextEvent.event.startTime,
+                  nextEvent.event.endTime,
+                )}
               </div>
             </>
           ) : (
@@ -396,32 +418,33 @@ export default function DeskView({
 
             {upcoming.length > 0 ? (
               <div className="upnext-list">
-                {upcoming.slice(0, 3).map((event) => {
-                  const date = fromKey(event.date);
+                {upcoming.slice(0, 3).map((occurrence) => {
+                  const event = occurrence.event;
+                  const date = fromKey(occurrence.date);
                   return (
                     <button
-                      key={event.id}
+                      key={`${event.id}@${occurrence.date}`}
                       type="button"
                       className={`upnext-row accent-${accent(event.color)}`}
-                      onClick={() => openEventInCalendar(event)}
+                      onClick={() => openEventInCalendar(occurrence.date)}
                       title="Show in calendar"
                     >
                       <span className="date-tile" aria-hidden="true">
                         <span>{MONTHS[date.getMonth()].slice(0, 3)}</span>
-                        <strong>{dayNumber(event.date)}</strong>
+                        <strong>{dayNumber(occurrence.date)}</strong>
                       </span>
                       <span className="upnext-copy">
                         <span className="upnext-title">{event.title}</span>
                         <span className="upnext-meta">
-                          {relativeDay(event.date, today)} ·{" "}
+                          {relativeDay(occurrence.date, today)} ·{" "}
                           {formatTimeRange(event.startTime, event.endTime)}
                         </span>
                       </span>
                       {event.reminderMinutes !== null ? (
                         <span
                           className="upnext-bell"
-                          title="Desktop reminder is set"
-                          aria-label="Desktop reminder is set"
+                          title="Reminder is set"
+                          aria-label="Reminder is set"
                         >
                           🔔
                         </span>
@@ -444,7 +467,9 @@ export default function DeskView({
           <section className="card pennies-card">
             <div className="card-head">
               <div>
-                <div className="eyebrow">{monthLabel} money</div>
+                <div className="eyebrow">
+                  {monthLabel} money{activeSheet ? ` · ${activeSheet.name}` : ""}
+                </div>
                 <h2 className="card-title">Pennies at a glance</h2>
               </div>
               <button type="button" className="text-link" onClick={onOpenLedger}>

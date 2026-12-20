@@ -1,4 +1,21 @@
+import type { CalendarEvent, Recurrence } from "../types";
+
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export const RECURRENCE_OPTIONS: { value: Recurrence; label: string }[] = [
+  { value: "none", label: "Does not repeat" },
+  { value: "daily", label: "Every day" },
+  { value: "weekly", label: "Every week" },
+  { value: "monthly", label: "Every month" },
+  { value: "yearly", label: "Every year" },
+];
+
+export function recurrenceLabel(recurrence: Recurrence | undefined): string {
+  return (
+    RECURRENCE_OPTIONS.find((option) => option.value === recurrence)?.label ??
+    "Does not repeat"
+  );
+}
 
 export const MONTHS = [
   "January",
@@ -160,4 +177,99 @@ export function humanReminder(minutes: number): string {
   if (minutes === 1440) return "1 day before";
   if (minutes > 60 && minutes % 60 === 0) return `${minutes / 60} hours before`;
   return `${minutes} min before`;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+function daySerial(key: string): number {
+  const parts = key.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) {
+    return NaN;
+  }
+  const [year, month, day] = parts;
+  return Math.floor(Date.UTC(year, month - 1, day) / MS_PER_DAY);
+}
+
+function keyFromSerial(serial: number): string {
+  const date = new Date(serial * MS_PER_DAY);
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+}
+
+function clampedDateKey(year: number, monthIndex: number, day: number): string {
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  return toKey(new Date(year, monthIndex, Math.min(day, lastDay)));
+}
+
+/** Every date on which an event occurs inside the inclusive range. */
+export function occurrencesInRange(
+  event: CalendarEvent,
+  startKey: string,
+  endKey: string,
+): string[] {
+  const start = daySerial(startKey);
+  const end = daySerial(endKey);
+  const base = daySerial(event.date);
+  if (![start, end, base].every(Number.isFinite) || end < start) return [];
+
+  const recurrence = event.recurrence ?? "none";
+  if (recurrence === "none") {
+    return base >= start && base <= end ? [event.date] : [];
+  }
+
+  const results: string[] = [];
+  if (recurrence === "daily" || recurrence === "weekly") {
+    const step = recurrence === "daily" ? 1 : 7;
+    const first =
+      base >= start ? base : base + Math.ceil((start - base) / step) * step;
+    for (let serial = first; serial <= end; serial += step) {
+      results.push(keyFromSerial(serial));
+    }
+    return results;
+  }
+
+  const baseDate = fromKey(event.date);
+  const startParts = startKey.split("-").map(Number);
+  const endParts = endKey.split("-").map(Number);
+
+  if (recurrence === "monthly") {
+    const baseMonthIndex = baseDate.getFullYear() * 12 + baseDate.getMonth();
+    const startMonthIndex = startParts[0] * 12 + (startParts[1] - 1);
+    const endMonthIndex = endParts[0] * 12 + (endParts[1] - 1);
+    for (
+      let index = Math.max(baseMonthIndex, startMonthIndex);
+      index <= endMonthIndex;
+      index += 1
+    ) {
+      const year = Math.floor(index / 12);
+      const monthIndex = index % 12;
+      const key = clampedDateKey(year, monthIndex, baseDate.getDate());
+      const serial = daySerial(key);
+      if (serial >= base && serial >= start && serial <= end) {
+        results.push(key);
+      }
+    }
+    return results;
+  }
+
+  const baseYear = baseDate.getFullYear();
+  const endYear = endParts[0];
+  for (let year = Math.max(baseYear, startParts[0]); year <= endYear; year += 1) {
+    const key = clampedDateKey(year, baseDate.getMonth(), baseDate.getDate());
+    const serial = daySerial(key);
+    if (serial >= base && serial >= start && serial <= end) {
+      results.push(key);
+    }
+  }
+  return results;
+}
+
+/** Next date an event happens on or after the supplied day. */
+export function nextOccurrence(
+  event: CalendarEvent,
+  fromDateKey: string = todayKey(),
+): string | null {
+  const recurrence = event.recurrence ?? "none";
+  if (recurrence === "none") return event.date;
+  const start = event.date > fromDateKey ? event.date : fromDateKey;
+  return occurrencesInRange(event, start, addDays(start, 800))[0] ?? null;
 }
