@@ -3,6 +3,7 @@ name = "pencilcase"
 version = "2.0.0"
 description = "A hand-drawn home for tasks, plans & pennies."
 authors = ["Naddy"]
+license = "MIT"
 edition = "2021"
 
 [lib]

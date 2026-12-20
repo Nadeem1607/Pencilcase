@@ -195,6 +195,8 @@ src-tauri/               Rust / Tauri backend
 
 `src-tauri/capabilities/default.json` grants the main window `core:default`, `notification:default`, and `http:default` scoped to `https://api.frankfurter.dev/*`. Tauri generates desktop and mobile schema variants under `src-tauri/gen/schemas/`.
 
-## License / Author
+## License
+
+Pencilcase is open source under the [MIT License](LICENSE).
 
 Made locally with Rust and graphite by Naddy.
